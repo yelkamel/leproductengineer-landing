@@ -1,0 +1,97 @@
+rules_version = '2';
+
+// Chaque apprenant ne lit et n'écrit que ses propres documents.
+// Le contenu du programme est dans le code (packages/curriculum), pas en base.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function onlyKeys(keys) { return request.resource.data.keys().hasOnly(keys); }
+    function isShortString(v, max) { return v is string && v.size() <= max; }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && onlyKeys(['displayName', 'email', 'createdAt', 'updatedAt'])
+        && isShortString(request.resource.data.displayName, 120)
+        && isShortString(request.resource.data.email, 320)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(uid)
+        && onlyKeys(['displayName', 'email', 'createdAt', 'updatedAt'])
+        && request.resource.data.createdAt == resource.data.createdAt
+        && isShortString(request.resource.data.displayName, 120)
+        && isShortString(request.resource.data.email, 320)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+
+      // Une leçon terminée = un document dont l'id est l'id de la leçon.
+      match /progress/{lessonId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && lessonId.size() <= 64
+          && onlyKeys(['completedAt'])
+          && request.resource.data.completedAt == request.time;
+      }
+
+      // La réponse à un exercice.
+      match /submissions/{exerciseId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && exerciseId.size() <= 64
+          && onlyKeys(['answer', 'checked', 'lessonId', 'updatedAt'])
+          && isShortString(request.resource.data.answer, 10000)
+          && request.resource.data.checked is list
+          && request.resource.data.checked.size() <= 50
+          && isShortString(request.resource.data.lessonId, 64)
+          && request.resource.data.updatedAt == request.time;
+      }
+    }
+
+    // Droit d'accès à la formation (story 8.2). Écrit uniquement par les Cloud Functions
+    // (webhook Stripe, script des inscrits d'avant le paywall) : aucun client ne s'accorde
+    // le droit lui-même. L'apprenant lit le sien pour franchir le paywall.
+    match /entitlements/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // Tunnel masterclass (apps/landing/src/lib/masterclass) : un visiteur anonyme laisse
+    // son e-mail puis ses réponses au quiz. Aucune lecture client, ni get ni list :
+    // les leads s'exportent depuis la console ou un script admin.
+    // L'id aléatoire du lead (20 caractères) est la seule clé pour ajouter ses réponses.
+    // Limites partagées avec apps/landing/src/lib/masterclass/config.ts.
+    function isLeadId(id) { return id.matches('[A-Za-z0-9]{20}'); }
+    function isText(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function isQuizAnswer(answers, key) {
+      return !(key in answers) || isText(answers[key], 1, 300);
+    }
+
+    match /leads/{leadId} {
+      allow read: if false;
+      allow create: if isLeadId(leadId)
+        && request.resource.data.keys().hasAll(['email', 'firstName', 'consent', 'createdAt'])
+        && onlyKeys(['email', 'firstName', 'phone', 'consent', 'createdAt'])
+        && isText(request.resource.data.email, 3, 254)
+        && request.resource.data.email.matches('[^@ ]+@[^@ ]+[.][^@ ]+')
+        && isText(request.resource.data.firstName, 1, 60)
+        && (!('phone' in request.resource.data) || isText(request.resource.data.phone, 6, 20))
+        && request.resource.data.consent == true
+        && request.resource.data.createdAt == request.time;
+      allow update: if isLeadId(leadId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers', 'answersAt'])
+        && request.resource.data.answers is map
+        && request.resource.data.answers.keys().hasOnly(['q1', 'q2', 'q3'])
+        && isQuizAnswer(request.resource.data.answers, 'q1')
+        && isQuizAnswer(request.resource.data.answers, 'q2')
+        && isQuizAnswer(request.resource.data.answers, 'q3')
+        && request.resource.data.answersAt == request.time;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,4 @@
+@import "tailwindcss";
+/* Le thème « Dojo BD » vit dans le paquet partagé : tokens, grammaire BD, boutons, champs. */
+@import "@lpe/ui/theme.css";
+@source "../../../../packages/ui/src";
